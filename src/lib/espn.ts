@@ -1,4 +1,5 @@
 import {
+  CareerEntry,
   FootPreference,
   LeagueId,
   LiveEnrichedProfile,
@@ -778,6 +779,9 @@ export async function fetchMatchDetail(
 
   const venue = summ?.gameInfo?.venue;
   const attendanceNum = summ?.gameInfo?.attendance;
+  const lineupConfirmed =
+    (homeRosterObj?.roster?.length || 0) >= 11 &&
+    (awayRosterObj?.roster?.length || 0) >= 11;
 
   return {
     id: String(eventId),
@@ -793,6 +797,7 @@ export async function fetchMatchDetail(
     statusState,
     statusDetail: headerComp?.status?.type?.detail || "Scheduled",
     statusShort: headerComp?.status?.type?.shortDetail || "PRE",
+    lineupConfirmed,
     home: homeTeam,
     away: awayTeam,
     homeStarters: homeParsed.starters,
@@ -859,6 +864,10 @@ function isFootballWikiPage(summary: any): boolean {
   return (
     text.includes("footballer") ||
     text.includes("soccer") ||
+    text.includes("calciatore") ||
+    text.includes("futbolista") ||
+    text.includes("footballeur") ||
+    text.includes("fußballspieler") ||
     text.includes("midfielder") ||
     text.includes("forward") ||
     text.includes("defender") ||
@@ -873,6 +882,15 @@ function isFootballWikiPage(summary: any): boolean {
   );
 }
 
+function isUsablePhotoUrl(url?: string | null): boolean {
+  if (!url) return false;
+  const lower = url.toLowerCase();
+  if (lower.endsWith(".svg") || lower.includes(".svg.png") || lower.includes("flag_of_")) {
+    return false;
+  }
+  return true;
+}
+
 function detectFootFromText(text: string): FootPreference | null {
   const lower = text.toLowerCase();
   if (lower.includes("two-footed") || lower.includes("ambidextrous") || lower.includes("both feet")) {
@@ -883,17 +901,261 @@ function detectFootFromText(text: string): FootPreference | null {
   return null;
 }
 
-async function fetchWikiSummaryByTitle(title: string): Promise<any | null> {
+async function fetchWikiSummaryByTitle(title: string, lang = "en"): Promise<any | null> {
   try {
     const encoded = encodeURIComponent(title.replace(/\s+/g, "_"));
     return await fetchJson(
-      `https://en.wikipedia.org/api/rest_v1/page/summary/${encoded}`,
+      `https://${lang}.wikipedia.org/api/rest_v1/page/summary/${encoded}`,
       WIKI_HEADERS,
       86400
     );
   } catch {
     return null;
   }
+}
+
+function cleanWikiValue(raw: string): string {
+  return raw
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<ref[^>]*>[\s\S]*?<\/ref>/gi, "")
+    .replace(/<ref[^>]*\/>/gi, "")
+    .replace(/\{\{0\}\}/g, "")
+    .replace(/\{\{nowrap\|([^}]+)\}\}/gi, "$1")
+    .replace(/\{\{efn\|[^}]+\}\}/gi, "")
+    .replace(/\[\[[^|\]]+\|([^\]]+)\]\]/g, "$1")
+    .replace(/\[\[([^\]]+)\]\]/g, "$1")
+    .replace(/''+/g, "")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&ndash;/g, "–")
+    .replace(/&mdash;/g, "—")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function parseCareerPathFromWikitext(wikitext: string): CareerEntry[] {
+  if (!wikitext) return [];
+  const entries: CareerEntry[] = [];
+
+  for (let i = 1; i <= 20; i++) {
+    const yearMatch = wikitext.match(new RegExp(`\\|\\s*years${i}\\s*=\\s*([^\\n\\}]+)`));
+    const clubMatch = wikitext.match(new RegExp(`\\|\\s*clubs${i}\\s*=\\s*([^\\n\\}]+)`));
+    if (!yearMatch || !clubMatch) continue;
+
+    const rawYear = cleanWikiValue(yearMatch[1].split("|")[0] || yearMatch[1]);
+    const rawClubFull = cleanWikiValue(clubMatch[1]);
+    if (!rawClubFull) continue;
+
+    const isLoan = rawClubFull.includes("→") || /\(loan\)/i.test(rawClubFull);
+    const club = rawClubFull
+      .replace(/→/g, "")
+      .replace(/\(loan\)/gi, "")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    if (!club) continue;
+
+    const capsMatch = wikitext.match(new RegExp(`\\|\\s*caps${i}\\s*=\\s*([^\\n|\\}]+)`));
+    const goalsMatch = wikitext.match(new RegExp(`\\|\\s*goals${i}\\s*=\\s*([^\\n|\\}]+)`));
+    const apps = capsMatch ? cleanWikiValue(capsMatch[1]).replace(/[^0-9]/g, "") || null : null;
+    const goals = goalsMatch ? cleanWikiValue(goalsMatch[1]).replace(/[^0-9]/g, "") || null : null;
+
+    const isCurrent = /[–-]\s*$/.test(rawYear) || /present/i.test(rawYear);
+    const years = rawYear.replace(/[–-]\s*$/, "–Present");
+
+    entries.push({
+      years,
+      club,
+      isLoan,
+      apps,
+      goals,
+      isCurrent,
+    });
+  }
+
+  return entries;
+}
+
+async function fetchCareerPathForWikiTitle(title: string): Promise<CareerEntry[]> {
+  try {
+    const url = `https://en.wikipedia.org/w/api.php?action=parse&page=${encodeURIComponent(
+      title
+    )}&prop=wikitext&section=0&redirects=1&format=json`;
+    const data = await fetchJson(url, WIKI_HEADERS, 86400);
+    const wt = data?.parse?.wikitext?.["*"] || "";
+    return parseCareerPathFromWikitext(wt);
+  } catch {
+    return [];
+  }
+}
+
+async function fetchFallbackMultiWikiPhoto(playerName: string): Promise<string | null> {
+  // Try major European football Wikipedias in parallel
+  const langs = ["it", "es", "fr", "de"];
+  const results = await Promise.allSettled(
+    langs.map((lang) => fetchWikiSummaryByTitle(playerName, lang))
+  );
+  for (const res of results) {
+    if (res.status === "fulfilled" && res.value && isFootballWikiPage(res.value)) {
+      const url = res.value.thumbnail?.source || res.value.originalimage?.source;
+      if (isUsablePhotoUrl(url)) return url;
+    }
+  }
+
+  // Final fallback: Wikimedia Commons file search
+  try {
+    const q = encodeURIComponent(playerName);
+    const data = await fetchJson(
+      `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=${q}&gsrlimit=3&prop=imageinfo&iiprop=url|mime&iiurlwidth=360&format=json`,
+      WIKI_HEADERS,
+      86400
+    );
+    const pages = Object.values(data?.query?.pages || {}) as any[];
+    for (const p of pages) {
+      const ii = p?.imageinfo?.[0];
+      const mime = ii?.mime || "";
+      if (mime === "image/jpeg" || mime === "image/png" || mime === "image/webp") {
+        const candidate = ii?.thumburl || ii?.url;
+        if (isUsablePhotoUrl(candidate)) return candidate;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+/**
+ * Fast batch Wikipedia portrait resolver for an entire matchday squad (up to 45 players).
+ * Uses Wikipedia's batch `pageimages|description` API across en -> it/es/fr/de.
+ */
+export async function fetchBatchPlayerPhotos(
+  names: string[]
+): Promise<Record<string, string | null>> {
+  const uniqueNames = Array.from(
+    new Set(names.map((n) => n.trim()).filter(Boolean))
+  ).slice(0, 45);
+
+  const result: Record<string, string | null> = {};
+  uniqueNames.forEach((n) => {
+    result[n] = null;
+  });
+  if (uniqueNames.length === 0) return result;
+
+  const queryLangBatch = async (lang: string, targetNames: string[]) => {
+    if (targetNames.length === 0) return;
+    // Wikipedia allows up to 50 titles per query separated by '|'
+    const titlesParam = encodeURIComponent(targetNames.join("|"));
+    try {
+      const data = await fetchJson(
+        `https://${lang}.wikipedia.org/w/api.php?action=query&titles=${titlesParam}&prop=pageimages|description&pithumbsize=320&redirects=1&format=json`,
+        WIKI_HEADERS,
+        86400
+      );
+      const q = data?.query;
+      if (!q?.pages) return;
+
+      // Build normalization + redirect map from requested name -> final page title
+      const normMap = new Map<string, string>();
+      for (const n of q.normalized || []) {
+        normMap.set(n.from, n.to);
+      }
+      const redirMap = new Map<string, string>();
+      for (const r of q.redirects || []) {
+        redirMap.set(r.from, r.to);
+      }
+
+      const pageByTitle = new Map<string, any>();
+      for (const p of Object.values(q.pages) as any[]) {
+        if (p?.title) pageByTitle.set(p.title, p);
+      }
+
+      for (const origName of targetNames) {
+        if (result[origName]) continue;
+        const t1 = normMap.get(origName) || origName;
+        const t2 = redirMap.get(t1) || t1;
+        const page = pageByTitle.get(t2) || pageByTitle.get(t1);
+        if (!page || page.missing !== undefined) continue;
+
+        const desc = (page.description || "").toLowerCase();
+        const looksFootball =
+          !desc ||
+          desc.includes("football") ||
+          desc.includes("soccer") ||
+          desc.includes("calciat") ||
+          desc.includes("futbol") ||
+          desc.includes("fußball") ||
+          desc.includes("midfielder") ||
+          desc.includes("defender") ||
+          desc.includes("goalkeeper") ||
+          desc.includes("forward") ||
+          desc.includes("striker") ||
+          desc.includes("winger");
+
+        const thumb = page.thumbnail?.source;
+        if (looksFootball && isUsablePhotoUrl(thumb)) {
+          result[origName] = thumb;
+        }
+      }
+    } catch {
+      // ignore batch error for one language
+    }
+  };
+
+  // Pass 1: English Wikipedia batch (hits ~75-85% of Top 5 players in 1 request!)
+  await queryLangBatch("en", uniqueNames);
+
+  // Pass 2: Try "(footballer)" suffix on en.wiki for remaining names
+  const stillMissing1 = uniqueNames.filter((n) => !result[n]);
+  if (stillMissing1.length > 0) {
+    const disambigMap = new Map<string, string>();
+    const disambigTitles = stillMissing1.map((n) => {
+      const t = `${n} (footballer)`;
+      disambigMap.set(t, n);
+      return t;
+    });
+    const temp = await (async () => {
+      const titlesParam = encodeURIComponent(disambigTitles.join("|"));
+      try {
+        const data = await fetchJson(
+          `https://en.wikipedia.org/w/api.php?action=query&titles=${titlesParam}&prop=pageimages&pithumbsize=320&redirects=1&format=json`,
+          WIKI_HEADERS,
+          86400
+        );
+        return data?.query;
+      } catch {
+        return null;
+      }
+    })();
+    if (temp?.pages) {
+      const redirMap = new Map<string, string>();
+      for (const r of temp.redirects || []) redirMap.set(r.from, r.to);
+      const pageByTitle = new Map<string, any>();
+      for (const p of Object.values(temp.pages) as any[]) {
+        if (p?.title) pageByTitle.set(p.title, p);
+      }
+      for (const [dTitle, origName] of disambigMap.entries()) {
+        const resolved = redirMap.get(dTitle) || dTitle;
+        const page = pageByTitle.get(resolved);
+        const thumb = page?.thumbnail?.source;
+        if (isUsablePhotoUrl(thumb)) {
+          result[origName] = thumb;
+        }
+      }
+    }
+  }
+
+  // Pass 3: Parallel batch across Italian, Spanish, French, German Wikipedias for remaining players
+  const stillMissing2 = uniqueNames.filter((n) => !result[n]);
+  if (stillMissing2.length > 0) {
+    await Promise.all([
+      queryLangBatch("it", stillMissing2),
+      queryLangBatch("es", stillMissing2),
+      queryLangBatch("fr", stillMissing2),
+      queryLangBatch("de", stillMissing2),
+    ]);
+  }
+
+  return result;
 }
 
 export async function fetchLivePlayerProfile(
@@ -904,6 +1166,7 @@ export async function fetchLivePlayerProfile(
     photoUrl: null,
     bioSummary: null,
     detectedFoot: null,
+    careerPath: [],
     heightCm: null,
     heightImperial: null,
     weightKg: null,
@@ -914,18 +1177,21 @@ export async function fetchLivePlayerProfile(
     age: null,
   };
 
-  // Run Wikipedia portrait/bio lookup and optional ESPN core athlete lookup in parallel
   const tasks: Promise<void>[] = [];
 
   tasks.push(
     (async () => {
-      let summary = await fetchWikiSummaryByTitle(playerName);
-      if (!summary || !isFootballWikiPage(summary)) {
-        const disambig = await fetchWikiSummaryByTitle(`${playerName} (footballer)`);
+      let summary = await fetchWikiSummaryByTitle(playerName, "en");
+      let resolvedTitle: string | null = null;
+
+      if (summary && isFootballWikiPage(summary)) {
+        resolvedTitle = summary.title || playerName;
+      } else {
+        const disambig = await fetchWikiSummaryByTitle(`${playerName} (footballer)`, "en");
         if (disambig && isFootballWikiPage(disambig)) {
           summary = disambig;
+          resolvedTitle = disambig.title || `${playerName} (footballer)`;
         } else {
-          // Search Wikipedia for footballer match
           try {
             const searchRes = await fetchJson(
               `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
@@ -936,9 +1202,10 @@ export async function fetchLivePlayerProfile(
             );
             const firstHit = searchRes?.query?.search?.[0]?.title;
             if (firstHit) {
-              const hitSummary = await fetchWikiSummaryByTitle(firstHit);
+              const hitSummary = await fetchWikiSummaryByTitle(firstHit, "en");
               if (hitSummary && isFootballWikiPage(hitSummary)) {
                 summary = hitSummary;
+                resolvedTitle = hitSummary.title || firstHit;
               }
             }
           } catch {
@@ -948,8 +1215,11 @@ export async function fetchLivePlayerProfile(
       }
 
       if (summary && isFootballWikiPage(summary)) {
-        result.photoUrl =
+        const candidatePhoto =
           summary.thumbnail?.source || summary.originalimage?.source || null;
+        if (isUsablePhotoUrl(candidatePhoto)) {
+          result.photoUrl = candidatePhoto;
+        }
         result.bioSummary = summary.extract
           ? String(summary.extract).slice(0, 260)
           : null;
@@ -957,6 +1227,24 @@ export async function fetchLivePlayerProfile(
           `${summary.description || ""} ${summary.extract || ""}`
         );
       }
+
+      // Fetch Career Path from Wikipedia Infobox + Multi-Wiki photo fallback in parallel
+      const subTasks: Promise<void>[] = [];
+      if (resolvedTitle) {
+        subTasks.push(
+          fetchCareerPathForWikiTitle(resolvedTitle).then((path) => {
+            result.careerPath = path;
+          })
+        );
+      }
+      if (!result.photoUrl) {
+        subTasks.push(
+          fetchFallbackMultiWikiPhoto(playerName).then((url) => {
+            if (url) result.photoUrl = url;
+          })
+        );
+      }
+      await Promise.all(subTasks);
     })()
   );
 
@@ -990,3 +1278,4 @@ export async function fetchLivePlayerProfile(
   await Promise.all(tasks);
   return result;
 }
+

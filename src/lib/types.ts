@@ -154,6 +154,15 @@ export interface MatchStatRow {
   isPercentage?: boolean;
 }
 
+export interface CareerEntry {
+  years: string;
+  club: string;
+  isLoan: boolean;
+  apps: string | null;
+  goals: string | null;
+  isCurrent: boolean;
+}
+
 export interface MatchDetail {
   id: string;
   leagueId: LeagueId;
@@ -165,6 +174,7 @@ export interface MatchDetail {
   statusState: "pre" | "in" | "post";
   statusDetail: string;
   statusShort: string;
+  lineupConfirmed: boolean;
   featured?: boolean;
   home: TeamInfo;
   away: TeamInfo;
@@ -198,6 +208,7 @@ export interface LiveEnrichedProfile {
   photoUrl: string | null;
   bioSummary: string | null;
   detectedFoot: FootPreference | null;
+  careerPath: CareerEntry[];
   heightCm: number | null;
   heightImperial: string | null;
   weightKg: number | null;

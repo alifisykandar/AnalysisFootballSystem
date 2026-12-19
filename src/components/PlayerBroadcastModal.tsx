@@ -809,6 +809,70 @@ export default function PlayerBroadcastModal({
               </div>
             </div>
           </div>
+
+          {/* 5. Career Path (Senior Club History from Wikipedia) */}
+          <div className="bio-card d5" id="player-career-path">
+            <div className="career-header-row">
+              <div className="bio-card-label" style={{ marginBottom: 0 }}>
+                Career Path · Club History
+              </div>
+              {liveExtra?.careerPath && liveExtra.careerPath.length > 0 && (
+                <span className="career-count-pill">
+                  {liveExtra.careerPath.length}{" "}
+                  {liveExtra.careerPath.length === 1 ? "Spell" : "Spells"}
+                </span>
+              )}
+            </div>
+
+            {loadingExtra && !liveExtra ? (
+              <div className="career-skeleton-list">
+                <div className="skeleton-box" style={{ height: 34 }} />
+                <div className="skeleton-box" style={{ height: 34 }} />
+                <div className="skeleton-box" style={{ height: 34 }} />
+              </div>
+            ) : liveExtra?.careerPath && liveExtra.careerPath.length > 0 ? (
+              <ol className="career-timeline">
+                {liveExtra.careerPath.map((entry, idx) => (
+                  <li
+                    key={`${entry.years}-${entry.club}-${idx}`}
+                    className={`career-step ${entry.isCurrent ? "current" : ""}`}
+                  >
+                    <span className="career-node" aria-hidden="true" />
+                    <div className="career-step-main">
+                      <div className="career-club-row">
+                        <span className="career-club-name">{entry.club}</span>
+                        {entry.isLoan && (
+                          <span className="career-loan-tag">LOAN</span>
+                        )}
+                        {entry.isCurrent && (
+                          <span className="career-current-tag">CURRENT</span>
+                        )}
+                      </div>
+                      <span className="career-years">{entry.years}</span>
+                    </div>
+                    {(entry.apps !== null || entry.goals !== null) && (
+                      <div className="career-stats">
+                        <span>{entry.apps ?? "0"} apps</span>
+                        <span className="career-stats-sep">·</span>
+                        <span>{entry.goals ?? "0"} G</span>
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <div className="career-fallback-row">
+                <span className="career-node current-only" aria-hidden="true" />
+                <div className="career-step-main">
+                  <div className="career-club-row">
+                    <span className="career-club-name">{player.teamName}</span>
+                    <span className="career-current-tag">CURRENT</span>
+                  </div>
+                  <span className="career-years">2026/27 Season</span>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>

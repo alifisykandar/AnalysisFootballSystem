@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useState } from "react";
-import { Play } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { CheckCircle2, Clock, Play, Radio, RefreshCw } from "lucide-react";
 import { MatchDetail, PlayerProfile } from "@/lib/types";
 
 type PitchDisplayMode = "performance" | "age" | "country";
@@ -10,6 +10,8 @@ interface TacticalPitchProps {
   match: MatchDetail;
   photoCache: Record<string, string | null>;
   onSelectPlayer: (player: PlayerProfile, teamWalkout?: boolean) => void;
+  onRefreshMatch?: () => void;
+  refreshing?: boolean;
 }
 
 function getRatingClass(rating: number | null): string {
@@ -25,12 +27,162 @@ function getInitials(name: string): string {
   return `${parts[0][0] || ""}${parts[parts.length - 1][0] || ""}`.toUpperCase();
 }
 
+function formatDurationMinutes(totalMins: number): string {
+  const clamped = Math.max(0, Math.round(totalMins));
+  const days = Math.floor(clamped / 1440);
+  const hours = Math.floor((clamped % 1440) / 60);
+  const mins = clamped % 60;
+  if (days > 0) return `${days}d ${hours}h ${mins}m`;
+  if (hours > 0) return `${hours}h ${mins}m`;
+  return `${mins} min${mins === 1 ? "" : "s"}`;
+}
+
+function formatLocalTime(ms: number): string {
+  try {
+    return new Date(ms).toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return "";
+  }
+}
+
 export default function TacticalPitch({
   match,
   photoCache,
   onSelectPlayer,
+  onRefreshMatch,
+  refreshing = false,
 }: TacticalPitchProps) {
   const [mode, setMode] = useState<PitchDisplayMode>("performance");
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  // Tick every 30s so pre-match 50-minute countdown stays accurate live
+  useEffect(() => {
+    if (match.statusState !== "pre") return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 30000);
+    return () => window.clearInterval(id);
+  }, [match.statusState, match.id]);
+
+  const kickoffMs = Date.parse(match.date);
+  const hasValidKickoff = !Number.isNaN(kickoffMs);
+  const minsToKickoff = hasValidKickoff
+    ? Math.round((kickoffMs - nowMs) / 60000)
+    : null;
+  const lineupDropMs = hasValidKickoff ? kickoffMs - 50 * 60000 : null;
+  const minsToLineupDrop =
+    minsToKickoff !== null ? minsToKickoff - 50 : null;
+
+  const renderLineupBanner = () => {
+    if (match.statusState === "in") {
+      return (
+        <div className="lineup-status-banner live">
+          <div className="lineup-banner-left">
+            <Radio size={15} className="banner-icon-pulse" />
+            <div>
+              <div className="lineup-banner-title">
+                Live Match · Official Starting XI Active
+              </div>
+              <div className="lineup-banner-sub">
+                Auto-syncing live scores, substitutions, cards &amp; ratings every 60 seconds.
+              </div>
+            </div>
+          </div>
+          {onRefreshMatch && (
+            <button
+              type="button"
+              className="banner-check-btn"
+              onClick={onRefreshMatch}
+              disabled={refreshing}
+            >
+              <RefreshCw size={12} className={refreshing ? "spin-icon" : ""} />
+              Refresh
+            </button>
+          )}
+        </div>
+      );
+    }
+
+    if (match.statusState === "pre" && match.lineupConfirmed) {
+      return (
+        <div className="lineup-status-banner confirmed">
+          <div className="lineup-banner-left">
+            <CheckCircle2 size={15} />
+            <div>
+              <div className="lineup-banner-title">
+                Official Starting XI Confirmed
+              </div>
+              <div className="lineup-banner-sub">
+                Official matchday lineups are live ahead of kickoff
+                {minsToKickoff !== null && minsToKickoff > 0
+                  ? ` (kickoff in ${formatDurationMinutes(minsToKickoff)})`
+                  : ""}
+                .
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (match.statusState === "pre" && !match.lineupConfirmed) {
+      const within50Window = minsToKickoff !== null && minsToKickoff <= 50;
+      return (
+        <div
+          id="prematch-lineup-banner"
+          className={`lineup-status-banner ${within50Window ? "window-open" : "projected"}`}
+        >
+          <div className="lineup-banner-left">
+            <Clock size={15} />
+            <div>
+              <div className="lineup-banner-title">
+                {within50Window
+                  ? "≤ 50 Mins to Kickoff · Official Lineup Window Open!"
+                  : "Projected XI · Official Lineup Releases ~50 Mins Before Kickoff"}
+              </div>
+              <div className="lineup-banner-sub">
+                {within50Window ? (
+                  <>
+                    Clubs typically confirm their official Starting XI right now —
+                    auto-checking every 60s for official squad confirmation.
+                  </>
+                ) : minsToLineupDrop !== null && lineupDropMs !== null ? (
+                  <>
+                    Official lineup expected in{" "}
+                    <strong>{formatDurationMinutes(minsToLineupDrop)}</strong>{" "}
+                    (around <strong>{formatLocalTime(lineupDropMs)}</strong> local time ·
+                    kickoff in {formatDurationMinutes(minsToKickoff || 0)}). Showing
+                    projected squad below.
+                  </>
+                ) : (
+                  <>
+                    Official Starting XI is normally released ~50 minutes before kickoff.
+                    Showing projected squad below.
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+          {onRefreshMatch && (
+            <button
+              id="check-official-xi-btn"
+              type="button"
+              className="banner-check-btn"
+              onClick={onRefreshMatch}
+              disabled={refreshing}
+            >
+              <RefreshCw size={12} className={refreshing ? "spin-icon" : ""} />
+              Check Official XI
+            </button>
+          )}
+        </div>
+      );
+    }
+
+    return null;
+  };
 
   const renderPlayerNode = (player: PlayerProfile) => {
     const resolvedPhoto = photoCache[player.name] ?? player.photoUrl;
@@ -159,6 +311,8 @@ export default function TacticalPitch({
           Country
         </button>
       </div>
+
+      {renderLineupBanner()}
 
       <div className="pitch-container-outer">
         <div className="pitch-surface">

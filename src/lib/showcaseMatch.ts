@@ -227,6 +227,7 @@ export function getShowcaseMatchDetail(): MatchDetail {
     statusState: "post",
     statusDetail: "Full Time · Featured Matchday Replay",
     statusShort: "FT",
+    lineupConfirmed: true,
     featured: true,
     home: COMO_TEAM,
     away: BOLOGNA_TEAM,

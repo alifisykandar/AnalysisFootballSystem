@@ -30,6 +30,7 @@ interface FootballStudioAppProps {
   initialLeague: LeagueId;
   initialMatches: MatchSummaryCard[];
   initialMatchDetail: MatchDetail | null;
+  initialPhotos?: Record<string, string | null>;
 }
 
 type MainTab = "timeline" | "lineups" | "stats";
@@ -53,6 +54,7 @@ export default function FootballStudioApp({
   initialLeague,
   initialMatches,
   initialMatchDetail,
+  initialPhotos = {},
 }: FootballStudioAppProps) {
   const [activeLeague, setActiveLeague] = useState<LeagueId>(initialLeague);
   const [appView, setAppView] = useState<AppView>("matchday");
@@ -73,8 +75,10 @@ export default function FootballStudioApp({
   const [searchQuery, setSearchQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
 
-  // Client-side portrait URL cache so pitch avatars & modal stay snappy
-  const [photoCache, setPhotoCache] = useState<Record<string, string | null>>({});
+  // Client-side portrait URL cache seeded with SSR batch Wikipedia photos
+  const [photoCache, setPhotoCache] = useState<Record<string, string | null>>(
+    initialPhotos
+  );
 
   // Broadcast Player Modal state
   const [activePlayer, setActivePlayer] = useState<PlayerProfile | null>(null);
@@ -131,6 +135,27 @@ export default function FootballStudioApp({
     [loadMatchDetail]
   );
 
+  // Auto-sync live matches & pre-match fixtures within the 50-min lineup release window every 60s
+  useEffect(() => {
+    if (!matchDetail) return;
+    const kickoffMs = Date.parse(matchDetail.date);
+    const minsToKickoff = Number.isNaN(kickoffMs)
+      ? 999
+      : (kickoffMs - Date.now()) / 60000;
+    const shouldPoll =
+      matchDetail.statusState === "in" ||
+      (matchDetail.statusState === "pre" &&
+        !matchDetail.lineupConfirmed &&
+        minsToKickoff <= 50 &&
+        minsToKickoff >= -20);
+
+    if (!shouldPoll) return;
+    const interval = window.setInterval(() => {
+      loadMatchDetail(matchDetail.leagueId, matchDetail.id);
+    }, 60000);
+    return () => window.clearInterval(interval);
+  }, [matchDetail, loadMatchDetail]);
+
   // Fetch standings whenever switching to standings view or changing league while in standings view
   useEffect(() => {
     if (appView !== "standings") return;
@@ -154,46 +179,47 @@ export default function FootballStudioApp({
     };
   }, [appView, activeLeague]);
 
-  // Lazily prefetch Wikipedia portraits for the current match's Starting XI (batched 4 at a time)
+  // Batch-resolve real Wikipedia portraits for ALL starters AND ALL bench players in one request
   useEffect(() => {
     if (!matchDetail) return;
     let cancelled = false;
 
-    const targets = [
-      ...matchDetail.homeStarters,
-      ...matchDetail.awayStarters,
-      ...matchDetail.homeBench.slice(0, 5),
-      ...matchDetail.awayBench.slice(0, 5),
-    ].filter((p) => !(p.name in photoCache));
+    const missingNames = Array.from(
+      new Set(
+        [
+          ...matchDetail.homeStarters,
+          ...matchDetail.awayStarters,
+          ...matchDetail.homeBench,
+          ...matchDetail.awayBench,
+        ]
+          .map((p) => p.name)
+          .filter((name) => !(name in photoCache))
+      )
+    );
 
-    if (targets.length === 0) return;
+    if (missingNames.length === 0) return;
 
     (async () => {
-      const batchSize = 4;
-      for (let i = 0; i < targets.length; i += batchSize) {
-        if (cancelled) break;
-        const batch = targets.slice(i, i + batchSize);
-        await Promise.allSettled(
-          batch.map(async (p) => {
-            try {
-              const r = await fetch(
-                `/api/players/profile?name=${encodeURIComponent(p.name)}`
-              );
-              if (!r.ok || cancelled) return;
-              const j = await r.json();
-              handlePhotoResolved(p.name, j?.profile?.photoUrl || null);
-            } catch {
-              handlePhotoResolved(p.name, null);
-            }
-          })
-        );
+      try {
+        const res = await fetch("/api/players/photos", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ names: missingNames }),
+        });
+        if (!res.ok || cancelled) return;
+        const json = await res.json();
+        if (json?.photos && !cancelled) {
+          setPhotoCache((prev) => ({ ...prev, ...json.photos }));
+        }
+      } catch {
+        // non-fatal fallback
       }
     })();
 
     return () => {
       cancelled = true;
     };
-    // Intentionally run when match changes
+    // Intentionally run when active match changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [matchDetail?.id]);
 
@@ -672,6 +698,10 @@ export default function FootballStudioApp({
                       match={matchDetail}
                       photoCache={photoCache}
                       onSelectPlayer={(p, walkout) => openPlayerReveal(p, !!walkout)}
+                      onRefreshMatch={() =>
+                        loadMatchDetail(matchDetail.leagueId, matchDetail.id)
+                      }
+                      refreshing={loadingDetail}
                     />
                     <BenchPanel
                       match={matchDetail}
